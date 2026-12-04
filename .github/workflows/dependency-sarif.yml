@@ -1,0 +1,133 @@
+name: ItArtStudio dependency SARIF validation
+
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - .github/workflows/build-staging.yml
+
+permissions:
+  contents: read
+
+jobs:
+  sarif-proof:
+    name: Dependency SARIF isolated upload
+    if: github.repository == 'amineamanzou/ItArtStudio' && github.event.pull_request.number == 38 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      security-events: write
+    env:
+      FACTORY_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      FACTORY_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      FACTORY_CATEGORY: itart-dependency-sarif-pr38
+    steps:
+      - name: Checkout exact PR merge
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          submodules: false
+
+      - name: Prepare synthetic SARIF
+        id: fixture
+        shell: bash
+        run: |
+          /usr/bin/python3 -I - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import subprocess
+
+          def git(*args):
+              return subprocess.check_output(['/usr/bin/git', *args])
+
+          def require(condition, message):
+              if not condition:
+                  raise SystemExit(message)
+
+          env = os.environ
+          base, head, merge = (env[k] for k in ('FACTORY_BASE_SHA', 'FACTORY_HEAD_SHA', 'GITHUB_SHA'))
+          require(all(re.fullmatch(r'[0-9a-f]{40}', sha) for sha in (base, head, merge)), 'Invalid PR SHAs')
+          require(env['GITHUB_REF'] == 'refs/pull/38/merge' and git('rev-parse', 'HEAD').decode().strip() == merge,
+                  'Unexpected checkout')
+          require(git('rev-list', '--parents', '-n', '1', 'HEAD').decode().split() == [merge, base, head]
+                  and git('rev-parse', 'HEAD^{tree}') == git('rev-parse', head+'^{tree}'), 'Unexpected PR merge tree')
+          path = '.github/workflows/build-staging.yml'
+          require(git('diff', '--name-only', '-z', base, head) == path.encode()+b'\0', 'Unexpected changed paths')
+          require(all(git('ls-tree', sha, '--', path).startswith(b'100644 blob ') for sha in (base, head)),
+                  'Unexpected staging file mode')
+          before = b'        uses: github/codeql-action/upload-sarif@e9c4b4b153701845b921f167180044d14fe89b94 # codeql-bundle-v2.27.5 update\n'
+          after = before.replace(b'e9c4b4b153701845b921f167180044d14fe89b94', b'59eef11129f86847cb3154fdca26c7105232bcce')
+          original, candidate = [git('show', sha+':'+path).splitlines(keepends=True) for sha in (base, head)]
+          require(original.count(before) == candidate.count(after) == 1
+                  and [after if line == before else line for line in original] == candidate, 'Unexpected staging diff')
+          proof_path = '.github/workflows/dependency-sarif.yml'
+          require(git('show', base+':'+proof_path) == git('show', head+':'+proof_path), 'Proof workflow changed in PR')
+          fixture = {'version': '2.1.0', 'runs': [{
+              'tool': {'driver': {'name': 'itart-dependency-sarif-smoke', 'version': '1.0.0'}},
+              'results': [], 'automationDetails': {'id': env['FACTORY_CATEGORY']},
+              'versionControlProvenance': [{'branch': env['GITHUB_REF'], 'revisionId': merge,
+                                           'repositoryUri': 'https://github.com/'+env['GITHUB_REPOSITORY']}],
+          }]}
+          raw = json.dumps(fixture, sort_keys=True, separators=(',', ':')).encode()
+          with (Path(env['RUNNER_TEMP']) / 'dependency-smoke.sarif').open('xb') as stream:
+              stream.write(raw)
+          with open(env['GITHUB_OUTPUT'], 'a', encoding='utf-8') as stream:
+              stream.write('sarif_sha256='+hashlib.sha256(raw).hexdigest()+'\n')
+          PY
+
+      - name: Upload the synthetic SARIF
+        id: sarif
+        uses: github/codeql-action/upload-sarif@59eef11129f86847cb3154fdca26c7105232bcce
+        with:
+          sarif_file: ${{ runner.temp }}/dependency-smoke.sarif
+          category: ${{ env.FACTORY_CATEGORY }}
+          wait-for-processing: true
+
+      - name: Confirm SARIF processing
+        env:
+          FACTORY_SARIF_ID: ${{ steps.sarif.outputs.sarif-id }}
+        run: test -n "$FACTORY_SARIF_ID"
+
+      - name: Record Factory sarif proof
+        shell: bash
+        env:
+          FACTORY_SARIF_ID: ${{ steps.sarif.outputs.sarif-id }}
+          FACTORY_SARIF_SHA256: ${{ steps.fixture.outputs.sarif_sha256 }}
+        run: |
+          /usr/bin/python3 -I - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import subprocess
+
+          env = os.environ
+          sarif_id, digest = env['FACTORY_SARIF_ID'], env['FACTORY_SARIF_SHA256']
+          if not re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}', sarif_id) or not re.fullmatch(r'[a-f0-9]{64}', digest):
+              raise SystemExit('Missing or invalid SARIF receipt')
+          tree = subprocess.check_output(['/usr/bin/git', 'rev-parse', 'HEAD^{tree}'], text=True).strip()
+          payload = {
+              'schema_version': 1, 'kind': 'sarif', 'repository': env['GITHUB_REPOSITORY'],
+              'workflow': '.github/workflows/dependency-sarif.yml', 'job': 'sarif-proof',
+              'run_id': int(env['GITHUB_RUN_ID']), 'run_attempt': int(env['GITHUB_RUN_ATTEMPT']),
+              'head_sha': env['FACTORY_HEAD_SHA'], 'base_sha': env['FACTORY_BASE_SHA'],
+              'ref': env['GITHUB_REF'], 'checkout_sha': env['GITHUB_SHA'], 'tree_sha': tree,
+              'category': env['FACTORY_CATEGORY'], 'value': {'sarif_id': sarif_id, 'sarif_sha256': digest},
+          }
+          with (Path(env['RUNNER_TEMP']) / 'factory-proof.json').open('x', encoding='utf-8') as stream:
+              json.dump(payload, stream, sort_keys=True, separators=(',', ':'))
+          PY
+
+      - name: Upload Factory sarif proof
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: factory-proof-sarif-sarif-proof-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/factory-proof.json
+          if-no-files-found: error
+          overwrite: false
+          retention-days: 7
