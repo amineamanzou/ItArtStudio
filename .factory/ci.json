@@ -9,7 +9,7 @@
   "local_validation": {
     "executor": "native_factory",
     "publish_or_deploy": false,
-    "qualification": "pending",
+    "qualification": "qualified",
     "validation_ref": "dev",
     "commands": [
       [
@@ -33,9 +33,14 @@
         "build"
       ],
       [
-        "npm",
-        "run",
-        "qa:static"
+        "./node_modules/.bin/playwright",
+        "install",
+        "chromium"
+      ],
+      [
+        "node",
+        "-e",
+        "const fs=require('fs');const cp=require('child_process');const p=require('playwright').chromium.executablePath();if(typeof p!=='string'||p===''||!fs.statSync(p).isFile())throw new Error('Playwright Chromium executable missing: '+p);fs.accessSync(p,fs.constants.X_OK);const r=cp.spawnSync('npm',['run','qa:static'],{stdio:'inherit',env:{...process.env,PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH:p}});if(r.error)throw r.error;process.exit(r.status===null?1:r.status);"
       ]
     ],
     "receipt_binding": [
