@@ -605,19 +605,66 @@ try {
   const motionResponse = await motionPage.goto(origin, { waitUntil: "networkidle" });
   assert.equal(motionResponse?.status(), 200, "Motion QA: home did not return 200");
   await motionPage.evaluate(() => window.scrollTo(0, 0));
-  await motionPage.waitForTimeout(250);
-  const initialSideRevealState = await motionPage.locator('[data-reveal="split-left"], [data-reveal="split-right"]').evaluateAll((elements) => elements.map((element) => ({
-    reveal: element.getAttribute("data-reveal"),
-    offset: new DOMMatrixReadOnly(getComputedStyle(element).transform).m41,
-    opacity: getComputedStyle(element).opacity
-  })));
+  const sideRevealSelector = '[data-reveal="split-left"], [data-reveal="split-right"]';
+  const sideRevealSnapshot = await motionPage.locator(sideRevealSelector).evaluateAll(async (elements, { selector, timeoutMs }) => {
+    const deadline = performance.now() + timeoutMs;
+    const collectTransitions = () => elements.flatMap((element, index) => element.getAnimations()
+      .filter((animation) => animation.transitionProperty === "opacity" || animation.transitionProperty === "transform")
+      .map((animation) => ({ index, animation })));
+    let pending = collectTransitions();
+    while (pending.length > 0 && performance.now() < deadline) {
+      let timer;
+      await Promise.race([
+        Promise.allSettled(pending.map(({ animation }) => animation.finished)),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, Math.max(0, deadline - performance.now()));
+        })
+      ]);
+      clearTimeout(timer);
+      pending = collectTransitions();
+    }
+    return {
+      initialized: document.documentElement.classList.contains("has-reveal-motion"),
+      selectionStable: elements.every((element) => element.isConnected) && document.querySelectorAll(selector).length === elements.length,
+      unfinished: pending.map(({ index, animation }) => ({
+        index,
+        property: animation.transitionProperty,
+        playState: animation.playState,
+        currentTime: animation.currentTime
+      })),
+      states: elements.map((element, index) => {
+        const style = getComputedStyle(element);
+        const rect = element.getBoundingClientRect();
+        return {
+          index,
+          reveal: element.getAttribute("data-reveal"),
+          offset: new DOMMatrixReadOnly(style.transform).m41,
+          opacity: style.opacity,
+          revealed: element.classList.contains("is-revealed"),
+          top: rect.top,
+          left: rect.left,
+          viewportHeight: window.innerHeight
+        };
+      })
+    };
+  }, { selector: sideRevealSelector, timeoutMs: 2800 });
+  const initialSideRevealState = sideRevealSnapshot.states;
+  const sideRevealDiagnostics = JSON.stringify({
+    initialized: sideRevealSnapshot.initialized,
+    selectionStable: sideRevealSnapshot.selectionStable,
+    unfinished: sideRevealSnapshot.unfinished,
+    states: initialSideRevealState
+  });
   assert(initialSideRevealState.length > 0, "Motion QA: expected side-aware reveal elements");
+  assert(sideRevealSnapshot.initialized, `Motion QA: reveal motion was not initialized; ${sideRevealDiagnostics}`);
+  assert(sideRevealSnapshot.selectionStable, `Motion QA: side-aware reveal selection changed while waiting; ${sideRevealDiagnostics}`);
+  assert.equal(sideRevealSnapshot.unfinished.length, 0, `Motion QA: side-aware reveal transitions did not finish within 2800ms; ${sideRevealDiagnostics}`);
   for (const state of initialSideRevealState) {
-    assert(Number(state.opacity) < 0.01, `Motion QA: ${state.reveal} element must start hidden`);
+    assert(Number(state.opacity) < 0.01, `Motion QA: ${state.reveal} element must start hidden; ${sideRevealDiagnostics}`);
     if (state.reveal === "split-left") {
-      assert(state.offset < 0, `Motion QA: split-left element must start from the left, got ${state.offset}px`);
+      assert(state.offset < 0, `Motion QA: split-left element must start from the left, got ${state.offset}px; ${sideRevealDiagnostics}`);
     } else {
-      assert(state.offset > 0, `Motion QA: split-right element must start from the right, got ${state.offset}px`);
+      assert(state.offset > 0, `Motion QA: split-right element must start from the right, got ${state.offset}px; ${sideRevealDiagnostics}`);
     }
   }
   const motionHero = await readHeroComposition(motionPage);
