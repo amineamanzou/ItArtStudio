@@ -33,7 +33,12 @@ export function verifyQualification(envelope,{publicKey,now=new Date(),configura
   requireValue(Number.isSafeInteger(q.perf.requests)&&q.perf.requests>=100&&q.perf.errors===0,'Performance sample proof failed');
   for(const [field,max] of Object.entries({p95Ms:750,lcpMaxMs:2500,clsMax:0.1,payloadMaxBytes:2000000}))requireValue(Number.isFinite(q.perf[field])&&q.perf[field]>=0&&q.perf[field]<=max,`Performance budget ${field} failed`);
   exactKeys(q.staging,['released','idle'],'staging');requireValue(q.staging.released===true&&q.staging.idle===true,'Staging cleanup proof failed');
-  exactKeys(q.review,['model','effort','verdict','headSha'],'review');requireValue(q.review.model==='gpt-6.1-sol'&&q.review.effort==='high'&&q.review.verdict==='approved'&&q.review.headSha===q.candidateSha,'Review proof failed');
+  const hasReviewScope = Object.hasOwn(q.review ?? {}, 'scope');
+  const reviewKeys = ['model', 'effort', 'verdict', 'headSha'];
+  if (hasReviewScope) reviewKeys.push('scope');
+  exactKeys(q.review, reviewKeys, 'review');
+  requireValue(!hasReviewScope || q.review.scope === 'code', 'Invalid review scope');
+  requireValue((q.review.model==='gpt-6.1-sol'||q.review.model==='gpt-6.2-sol')&&q.review.effort==='high'&&q.review.verdict==='approved'&&q.review.headSha===q.candidateSha,'Review proof failed');
   return q;
 }
 export function verifyReleaseMapping(q,releaseSha,{cwd=process.cwd()}={}) {
