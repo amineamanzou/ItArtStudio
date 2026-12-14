@@ -23,7 +23,7 @@
     "typescript": "^5.9.3"
   },
   "devDependencies": {
-    "playwright": "^1.65.2"
+    "playwright": "^1.66.0"
   },
   "overrides": {
     "svgo": {
