@@ -1,27 +1,25 @@
-name: ItArtStudio dependency SARIF validation
+name: ItArtStudio staging workflow invariance
 
 on:
   pull_request:
     branches: [dev]
     paths:
       - .github/workflows/build-staging.yml
+      - .github/workflows/dependency-sarif.yml
 
 permissions:
   contents: read
 
 jobs:
-  sarif-proof:
-    name: Dependency SARIF isolated upload
-    if: github.repository == 'amineamanzou/ItArtStudio' && github.event.pull_request.number == 38 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'dependabot[bot]'
+  staging-invariance:
+    name: Staging workflow invariance
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      security-events: write
+    timeout-minutes: 5
     env:
       FACTORY_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       FACTORY_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-      FACTORY_CATEGORY: itart-dependency-sarif-pr38
+      FACTORY_PR_NUMBER: ${{ github.event.pull_request.number }}
+      FACTORY_BASE_REPO: ${{ github.event.pull_request.base.repo.full_name }}
     steps:
       - name: Checkout exact PR merge
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -30,17 +28,24 @@ jobs:
           persist-credentials: false
           submodules: false
 
-      - name: Prepare synthetic SARIF
-        id: fixture
+      - name: Compare staging workflow with the approved event split
         shell: bash
         run: |
           /usr/bin/python3 -I - <<'PY'
           import hashlib
-          import json
           import os
-          from pathlib import Path
           import re
           import subprocess
+
+          REPOSITORY = 'amineamanzou/ItArtStudio'
+          STAGING = '.github/workflows/build-staging.yml'
+          PROOF = '.github/workflows/dependency-sarif.yml'
+          QUALITY = '.github/workflows/pr-quality.yml'
+          STAGING_BEFORE = '72594e370f19cb6024aa8d427c113128970f60d4cfb6bfef61f1c5a3c19321f6'
+          STAGING_AFTER = '8db6b5609a8a910f2cdf83eca8790a80877dbc0beb2262a89220e8c7d5bc6e99'
+          PROOF_HISTORICAL = '7389601c49079700ea63a5496acd84681629340d2211c8d82bbb5274e363b469'
+          PR_TRIGGER = b'  pull_request:\n    branches: [dev]\n'
+          PENDING = 'pending separate independent requalification with real processed evidence on its exact pair'
 
           def git(*args):
               return subprocess.check_output(['/usr/bin/git', *args])
@@ -49,85 +54,44 @@ jobs:
               if not condition:
                   raise SystemExit(message)
 
-          env = os.environ
-          base, head, merge = (env[k] for k in ('FACTORY_BASE_SHA', 'FACTORY_HEAD_SHA', 'GITHUB_SHA'))
-          require(all(re.fullmatch(r'[0-9a-f]{40}', sha) for sha in (base, head, merge)), 'Invalid PR SHAs')
-          require(env['GITHUB_REF'] == 'refs/pull/38/merge' and git('rev-parse', 'HEAD').decode().strip() == merge,
-                  'Unexpected checkout')
-          require(git('rev-list', '--parents', '-n', '1', 'HEAD').decode().split() == [merge, base, head]
-                  and git('rev-parse', 'HEAD^{tree}') == git('rev-parse', head+'^{tree}'), 'Unexpected PR merge tree')
-          path = '.github/workflows/build-staging.yml'
-          require(git('diff', '--name-only', '-z', base, head) == path.encode()+b'\0', 'Unexpected changed paths')
-          require(all(git('ls-tree', sha, '--', path).startswith(b'100644 blob ') for sha in (base, head)),
-                  'Unexpected staging file mode')
-          before = b'        uses: github/codeql-action/upload-sarif@e9c4b4b153701845b921f167180044d14fe89b94 # codeql-bundle-v2.27.5 update\n'
-          after = before.replace(b'e9c4b4b153701845b921f167180044d14fe89b94', b'59eef11129f86847cb3154fdca26c7105232bcce')
-          original, candidate = [git('show', sha+':'+path).splitlines(keepends=True) for sha in (base, head)]
-          require(original.count(before) == candidate.count(after) == 1
-                  and [after if line == before else line for line in original] == candidate, 'Unexpected staging diff')
-          proof_path = '.github/workflows/dependency-sarif.yml'
-          require(git('show', base+':'+proof_path) == git('show', head+':'+proof_path), 'Proof workflow changed in PR')
-          fixture = {'version': '2.1.0', 'runs': [{
-              'tool': {'driver': {'name': 'itart-dependency-sarif-smoke', 'version': '1.0.0'}},
-              'results': [], 'automationDetails': {'id': env['FACTORY_CATEGORY']},
-              'versionControlProvenance': [{'branch': env['GITHUB_REF'], 'revisionId': merge,
-                                           'repositoryUri': 'https://github.com/'+env['GITHUB_REPOSITORY']}],
-          }]}
-          raw = json.dumps(fixture, sort_keys=True, separators=(',', ':')).encode()
-          with (Path(env['RUNNER_TEMP']) / 'dependency-smoke.sarif').open('xb') as stream:
-              stream.write(raw)
-          with open(env['GITHUB_OUTPUT'], 'a', encoding='utf-8') as stream:
-              stream.write('sarif_sha256='+hashlib.sha256(raw).hexdigest()+'\n')
-          PY
+          def blob(rev, path):
+              entry = git('ls-tree', '-z', rev, '--', path)
+              if not entry:
+                  return None
+              meta, _, name = entry.removesuffix(b'\0').partition(b'\t')
+              require(name == path.encode() and meta.startswith(b'100644 blob '), f'Unexpected tree entry for {path}')
+              return git('cat-file', 'blob', meta.split()[2].decode())
 
-      - name: Upload the synthetic SARIF
-        id: sarif
-        uses: github/codeql-action/upload-sarif@59eef11129f86847cb3154fdca26c7105232bcce
-        with:
-          sarif_file: ${{ runner.temp }}/dependency-smoke.sarif
-          category: ${{ env.FACTORY_CATEGORY }}
-          wait-for-processing: true
-
-      - name: Confirm SARIF processing
-        env:
-          FACTORY_SARIF_ID: ${{ steps.sarif.outputs.sarif-id }}
-        run: test -n "$FACTORY_SARIF_ID"
-
-      - name: Record Factory sarif proof
-        shell: bash
-        env:
-          FACTORY_SARIF_ID: ${{ steps.sarif.outputs.sarif-id }}
-          FACTORY_SARIF_SHA256: ${{ steps.fixture.outputs.sarif_sha256 }}
-        run: |
-          /usr/bin/python3 -I - <<'PY'
-          import json
-          import os
-          from pathlib import Path
-          import re
-          import subprocess
+          def sha256(data):
+              return hashlib.sha256(data).hexdigest()
 
           env = os.environ
-          sarif_id, digest = env['FACTORY_SARIF_ID'], env['FACTORY_SARIF_SHA256']
-          if not re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}', sarif_id) or not re.fullmatch(r'[a-f0-9]{64}', digest):
-              raise SystemExit('Missing or invalid SARIF receipt')
-          tree = subprocess.check_output(['/usr/bin/git', 'rev-parse', 'HEAD^{tree}'], text=True).strip()
-          payload = {
-              'schema_version': 1, 'kind': 'sarif', 'repository': env['GITHUB_REPOSITORY'],
-              'workflow': '.github/workflows/dependency-sarif.yml', 'job': 'sarif-proof',
-              'run_id': int(env['GITHUB_RUN_ID']), 'run_attempt': int(env['GITHUB_RUN_ATTEMPT']),
-              'head_sha': env['FACTORY_HEAD_SHA'], 'base_sha': env['FACTORY_BASE_SHA'],
-              'ref': env['GITHUB_REF'], 'checkout_sha': env['GITHUB_SHA'], 'tree_sha': tree,
-              'category': env['FACTORY_CATEGORY'], 'value': {'sarif_id': sarif_id, 'sarif_sha256': digest},
-          }
-          with (Path(env['RUNNER_TEMP']) / 'factory-proof.json').open('x', encoding='utf-8') as stream:
-              json.dump(payload, stream, sort_keys=True, separators=(',', ':'))
-          PY
+          base, head, merge = env['FACTORY_BASE_SHA'], env['FACTORY_HEAD_SHA'], env['GITHUB_SHA']
+          number = env['FACTORY_PR_NUMBER']
+          require(env['GITHUB_EVENT_NAME'] == 'pull_request', 'Unexpected event')
+          require(env['GITHUB_REPOSITORY'] == env['FACTORY_BASE_REPO'] == REPOSITORY, 'Unexpected repository')
+          require(env['GITHUB_BASE_REF'] == 'dev', 'Unexpected target branch')
+          require(re.fullmatch(r'[1-9][0-9]*', number) and env['GITHUB_REF'] == f'refs/pull/{number}/merge', 'Unexpected PR ref')
+          require(all(re.fullmatch(r'[0-9a-f]{40}', sha) for sha in (base, head, merge)), 'Invalid commit ids')
+          require(git('rev-parse', 'HEAD').decode().strip() == merge, 'Unexpected checkout')
+          require(git('rev-list', '--parents', '-n', '1', merge).decode().split() == [merge, base, head], 'Unexpected merge parents')
+          require(subprocess.run(['/usr/bin/git', 'merge-base', base, head], capture_output=True).returncode == 0, 'Unrelated PR history')
+          require(git('rev-parse', merge + '^{tree}') == git('rev-parse', head + '^{tree}'), 'Merge tree differs from PR head')
 
-      - name: Upload Factory sarif proof
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: factory-proof-sarif-sarif-proof-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/factory-proof.json
-          if-no-files-found: error
-          overwrite: false
-          retention-days: 7
+          old, new = blob(base, STAGING), blob(head, STAGING)
+          old_proof, new_proof = blob(base, PROOF), blob(head, PROOF)
+          require(None not in (old, new, old_proof, new_proof), 'Missing staging or proof workflow')
+          changed = set(git('diff', '--no-renames', '--name-only', '-z', base, head).split(b'\0')) - {b''}
+
+          if sha256(old) == STAGING_BEFORE:
+              require(sha256(new) == STAGING_AFTER and old.count(PR_TRIGGER) == 1 and old.replace(PR_TRIGGER, b'') == new,
+                      'Unapproved staging transition, ' + PENDING)
+              require(sha256(old_proof) == PROOF_HISTORICAL, 'Migration must start at the historical proof workflow')
+              require(blob(base, QUALITY) is None and blob(head, QUALITY) is not None, 'Migration must add pr-quality.yml')
+              require(changed == {p.encode() for p in (STAGING, PROOF, QUALITY)}, 'Unexpected changed paths in migration')
+              print('Staging event split matches the pinned pair; proof and quality changes need exact-pair gate review')
+          else:
+              require(sha256(old) == STAGING_AFTER and old == new, 'Staging workflow differs from the approved file, ' + PENDING)
+              require(old_proof == new_proof, 'Proof workflow changed, ' + PENDING)
+              print('Staging and proof workflows are unchanged')
+          PY
