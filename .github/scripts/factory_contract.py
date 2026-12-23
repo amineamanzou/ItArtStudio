@@ -9,7 +9,7 @@ def validate(policy):
     errors=[]
     if policy.get('schema_version')!=1:errors.append('schema_version must be 1')
     if policy.get('branches')!={'integration':'dev','stable':'main'}:errors.append('branches must be dev/main')
-    if policy.get('product_merge')!='human_approval':errors.append('product merges require human approval')
+    if policy.get('product_merge')!='qualified_evidence':errors.append('product merges require qualified evidence')
     if policy.get('dependabot_merge')!='qualified_tests_and_remote_ci_green':errors.append('Dependabot must require both proofs')
     local=policy.get('local_validation',{})
     if local.get('executor')!='native_factory':errors.append('use native factory, not a generic GitHub runner')
