@@ -4,7 +4,7 @@
     "integration": "dev",
     "stable": "main"
   },
-  "product_merge": "human_approval",
+  "product_merge": "qualified_evidence",
   "dependabot_merge": "qualified_tests_and_remote_ci_green",
   "local_validation": {
     "executor": "native_factory",
