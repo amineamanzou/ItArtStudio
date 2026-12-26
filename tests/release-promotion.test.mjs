@@ -189,10 +189,10 @@ test('historical signed candidate refs still verify; new builds require the rele
     INPUT_PUBLICATION_DATE:candidate.parisDate()}));
 });
 
-test('review proof accepts exactly gpt-6.1-sol or gpt-6.2-sol with high effort, approval and candidate head', () => {
+test('review proof accepts exactly the pinned reviewer, its backup and the two earlier reviewers with high effort, approval and candidate head', () => {
   const withReview = review => { const p = payload(); p.review = { ...p.review, ...review }; return envelope(p); };
-  for (const model of ['gpt-6.1-sol', 'gpt-6.2-sol']) assert.doesNotThrow(() => verify(withReview({ model })));
-  for (const model of [['gpt-6.2-sol'], ['gpt-6.1-sol'], 'gpt-6.2-sol ', ' gpt-6.2-sol', 'GPT-6.2-SOL', 'gpt-6.2', 'gpt-6.3-sol', 'gpt-6.0-sol', 'gpt-6.2-sol-high', '', null]) assert.throws(() => verify(withReview({ model })), /Review proof failed/);
+  for (const model of ['gpt-6.3-astra', 'claude-opus-5-6', 'gpt-6.2-sol', 'gpt-6.1-sol']) assert.doesNotThrow(() => verify(withReview({ model })));
+  for (const model of [['gpt-6.3-astra'], 'gpt-6.2-astra', 'gpt-6.3-astra ', 'claude-opus-5-5', 'claude-fable-5-2', 'opus', ['gpt-6.2-sol'], ['gpt-6.1-sol'], 'gpt-6.2-sol ', ' gpt-6.2-sol', 'GPT-6.2-SOL', 'gpt-6.2', 'gpt-6.3-sol', 'gpt-6.0-sol', 'gpt-6.2-sol-high', '', null]) assert.throws(() => verify(withReview({ model })), /Review proof failed/);
   for (const review of [{ effort: 'medium' }, { effort: 'xhigh' }, { effort: ['high'] }, { verdict: 'rejected' }, { verdict: ['approved'] }, { headSha: sha(4) }, { headSha: [sha(3)] }]) assert.throws(() => verify(withReview({ model: 'gpt-6.2-sol', ...review })), /Review proof failed/);
 });
 
@@ -200,7 +200,7 @@ test('signed review proof accepts historical unscoped and live code-scoped shape
   const withReview = review => { const p = payload(); p.review = review; return envelope(p); };
   const base = {model:'gpt-6.2-sol',effort:'high',verdict:'approved',headSha:sha(3)};
   assert.doesNotThrow(() => verify(envelope()));
-  for (const model of ['gpt-6.1-sol','gpt-6.2-sol']) {
+  for (const model of ['gpt-6.3-astra', 'claude-opus-5-6', 'gpt-6.2-sol', 'gpt-6.1-sol']) {
     assert.doesNotThrow(() => verify(withReview({...base, model})));
     assert.doesNotThrow(() => verify(withReview({...base, model, scope:'code'})));
   }

@@ -4,6 +4,8 @@ import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { configurationHash, productionConfiguration, IMAGE_NAME, parisDate, REPOSITORY } from './release-candidate.mjs';
+// The pinned reviewer, its backup without OpenAI quota, then the reviewers of earlier qualifications.
+const REVIEW_MODELS = ['gpt-6.3-astra', 'claude-opus-5-6', 'gpt-6.2-sol', 'gpt-6.1-sol'];
 export const PREDICATE_TYPE='https://theunreliable.engineer/attestations/factory-promotion/v1';
 const sha=/^[a-f0-9]{40}$/, hash=/^[a-f0-9]{64}$/, id=/^[a-f0-9]{32}$/, run=/^[1-9][0-9]*$/;
 const requireValue=(ok,message)=>{if(!ok)throw new Error(message);};
@@ -38,7 +40,7 @@ export function verifyQualification(envelope,{publicKey,now=new Date(),configura
   if (hasReviewScope) reviewKeys.push('scope');
   exactKeys(q.review, reviewKeys, 'review');
   requireValue(!hasReviewScope || q.review.scope === 'code', 'Invalid review scope');
-  requireValue((q.review.model==='gpt-6.1-sol'||q.review.model==='gpt-6.2-sol')&&q.review.effort==='high'&&q.review.verdict==='approved'&&q.review.headSha===q.candidateSha,'Review proof failed');
+  requireValue(REVIEW_MODELS.includes(q.review.model)&&q.review.effort==='high'&&q.review.verdict==='approved'&&q.review.headSha===q.candidateSha,'Review proof failed');
   return q;
 }
 export function verifyReleaseMapping(q,releaseSha,{cwd=process.cwd()}={}) {
